@@ -1,0 +1,139 @@
+{
+  "name": "CIS 5560 - Complaints Random Forest",
+  "defaultInterpreterGroup": "spark",
+  "paragraphs": [
+    {
+      "id": "paragraph_81c631a3b6644f87b3317f7dd72453e6",
+      "title": "CIS 5560 · Consumer complaints random forest",
+      "text": "%md\n# CIS 5560 · Consumer complaints random forest\n\nThe model predicts whether a company responds to a consumer complaint on time. Use `No` as the positive class so precision and recall describe complaints without a timely response. Compare two ways to tune a random forest on the same training pool and evaluate both models on one held-out test set.\n\nRun one paragraph at a time. The model uses Spark DataFrames and MLlib.\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    },
+    {
+      "id": "paragraph_c8fb88d7507d46e09adab3022e8a1cd2",
+      "title": "Step 1 · Stage the CSV in HDFS",
+      "text": "%md\n## Step 1 · Stage the CSV in HDFS\n\n[Download the CFPB CSV ZIP](https://files.consumerfinance.gov/ccdb/complaints.csv.zip), extract `complaints.csv`, and transfer it to your assigned course server. Use the file already staged in HDFS if available. Update `DATA_PATH` to an accessible HDFS path and run the setup and preview. The runtime needs Spark 3.5-compatible Python 3.8+ and NumPy. The code reads CSV directly through Spark.\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    },
+    {
+      "id": "paragraph_4ca126dbcb7e40ba9069a50e1b663b17",
+      "title": "Set the HDFS path",
+      "text": "%spark.pyspark\nimport platform\nfrom uuid import uuid4\n\n# Put the extracted CSV in your HDFS home or enter its existing HDFS path.\nDATA_PATH = \"/user/eharri26/complaints.csv\"\nSAMPLE_FRACTION = 0.02  # Use 1.0 only when a full course-server run is appropriate.\nCACHE_DATA = False\nSAVE_MODELS = False\nrun_dir = f\"/user/eharri26/rf_{uuid4().hex[:10]}\" if SAVE_MODELS else None\nprint(f\"Spark {spark.version} | Python {platform.python_version()}\")\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    },
+    {
+      "id": "paragraph_0804fda963f149d397288c2b1af5c58d",
+      "title": "Preview the CSV",
+      "text": "%spark.pyspark\ncomplaints = spark.read.option(\"header\", True).option(\"escape\", '\"').csv(DATA_PATH)\npreview = complaints.select(\"Product\", \"Issue\", \"State\", \"Submitted via\", \"Timely response?\").limit(5)\npreview.show(truncate=False)\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    },
+    {
+      "id": "paragraph_190b30e385634444b18315b8fdd5d73f",
+      "title": "Step 2 · Train two random forests",
+      "text": "%md\n## Step 2 · Train two random forests\n\nRun the definitions paragraph, then the fit paragraph. The default 2% sample checks the pipeline. Both tuning methods fit the same four configurations, with depth 4 or 8 and 25 or 50 trees. Compare validation AUC-PR, then use the common test set for model evaluation.\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    },
+    {
+      "id": "paragraph_7806c2c0158847e3aa8f771daf6f8bf6",
+      "title": "Define the Spark ML pipeline",
+      "text": "%spark.pyspark\nfrom time import perf_counter\n\nfrom pyspark.ml import Pipeline\nfrom pyspark.ml.classification import RandomForestClassifier\nfrom pyspark.ml.evaluation import BinaryClassificationEvaluator, RegressionEvaluator\nfrom pyspark.ml.feature import IndexToString, OneHotEncoder, StringIndexer, VectorAssembler\nfrom pyspark.ml.tuning import CrossValidator, ParamGridBuilder, TrainValidationSplit\nfrom pyspark.sql import functions as F\n\nFEATURES = [\"Product\", \"Issue\", \"State\", \"Submitted_via\"]\nTARGET = \"Timely response?\"\nSEED = 42\nVALIDATION_SEED = 43\nNO_CLASS_WEIGHT = 100.0\n\n\ndef class_counts(frame):\n    return {int(row.label): row[\"count\"] for row in frame.groupBy(\"label\").count().collect()}\n\n\ndef prepare_complaints(complaints, sample_fraction):\n    if not 0 < sample_fraction <= 1:\n        raise ValueError(\"SAMPLE_FRACTION must be greater than 0 and at most 1.\")\n\n    complaints = complaints.withColumnRenamed(\"Submitted via\", \"Submitted_via\")\n    missing = set(FEATURES + [TARGET]) - set(complaints.columns)\n    if missing:\n        raise ValueError(\"Missing CSV columns: \" + \", \".join(sorted(missing)))\n\n    response = F.upper(F.trim(F.col(TARGET)))\n    label = F.when(response == \"NO\", 1.0).when(response == \"YES\", 0.0)\n    data = complaints.select(*FEATURES, label.alias(\"label\")).where(\"label IS NOT NULL\")\n    if sample_fraction < 1:\n        data = data.sample(False, sample_fraction, seed=SEED)\n    return data.randomSplit([0.8, 0.2], seed=SEED)\n\n\ndef make_tuners():\n    indexed = [f\"category_index_{index}\" for index in range(len(FEATURES))]\n    encoded = [f\"category_vector_{index}\" for index in range(len(FEATURES))]\n    forest = RandomForestClassifier(weightCol=\"class_weight\", seed=SEED)\n    pipeline = Pipeline(stages=[\n        StringIndexer(inputCols=FEATURES, outputCols=indexed, handleInvalid=\"keep\"),\n        OneHotEncoder(inputCols=indexed, outputCols=encoded, dropLast=False),\n        VectorAssembler(inputCols=encoded, outputCol=\"features\"),\n        forest,\n        IndexToString(inputCol=\"prediction\", outputCol=\"predicted_response\", labels=[\"Yes\", \"No\"]),\n    ])\n    grid = (ParamGridBuilder()\n            .addGrid(forest.maxDepth, [4, 8])\n            .addGrid(forest.numTrees, [25, 50])\n            .build())\n    options = dict(\n        estimator=pipeline,\n        estimatorParamMaps=grid,\n        evaluator=BinaryClassificationEvaluator(metricName=\"areaUnderPR\"),\n        parallelism=1,\n        seed=VALIDATION_SEED,\n    )\n    tvs = TrainValidationSplit(trainRatio=0.8, **options)\n    cv = CrossValidator(numFolds=3, **options)\n    return forest, grid, tvs, cv\n\n\ndef report_validation(name, scores, grid, forest):\n    for parameters, score in zip(grid, scores):\n        depth = parameters[forest.maxDepth]\n        trees = parameters[forest.numTrees]\n        print(f\"{name}: depth={depth}, trees={trees}, validation AUC-PR={score:.4f}\")\n    best = max(range(len(scores)), key=scores.__getitem__)\n    return grid[best][forest.maxDepth], grid[best][forest.numTrees], float(scores[best])\n\n\ndef evaluate(model, test_set, cache_data):\n    scored = model.transform(test_set).select(\"label\", \"prediction\", \"rawPrediction\")\n    if cache_data:\n        scored = scored.cache()\n    try:\n        counts = {\n            (int(row.label), int(row.prediction)): row[\"count\"]\n            for row in scored.groupBy(\"label\", \"prediction\").count().collect()\n        }\n        tn, fp = counts.get((0, 0), 0), counts.get((0, 1), 0)\n        fn, tp = counts.get((1, 0), 0), counts.get((1, 1), 0)\n        precision = tp / (tp + fp) if tp + fp else 0.0\n        recall = tp / (tp + fn)\n        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0\n        binary = BinaryClassificationEvaluator()\n        regression = RegressionEvaluator(predictionCol=\"prediction\", labelCol=\"label\")\n        return {\n            \"accuracy\": (tp + tn) / (tp + fp + tn + fn),\n            \"precision\": precision,\n            \"recall\": recall,\n            \"f1\": f1,\n            \"auc_pr\": binary.setMetricName(\"areaUnderPR\").evaluate(scored),\n            \"auc_roc\": binary.setMetricName(\"areaUnderROC\").evaluate(scored),\n            \"rmse\": regression.setMetricName(\"rmse\").evaluate(scored),\n            \"r2\": regression.setMetricName(\"r2\").evaluate(scored),\n            \"tn\": tn, \"fp\": fp, \"fn\": fn, \"tp\": tp,\n        }\n    finally:\n        if cache_data:\n            scored.unpersist()\n\n\ndef train_random_forests(complaints, sample_fraction, cache_data, run_dir=None):\n    train_set, test_set = prepare_complaints(complaints, sample_fraction)\n    if cache_data:\n        train_set = train_set.cache()\n        test_set = test_set.cache()\n    try:\n        train_counts = class_counts(train_set)\n        test_counts = class_counts(test_set)\n        if set(train_counts) != {0, 1} or set(test_counts) != {0, 1}:\n            raise ValueError(\"Both splits need timely and late rows. Increase SAMPLE_FRACTION.\")\n\n        train_rows = sum(train_counts.values())\n        test_rows = sum(test_counts.values())\n        print(f\"Refit training rows: {train_rows:,} | Final test rows: {test_rows:,}\")\n        print(f\"Test late-response rate: {test_counts[1] / test_rows:.2%}\")\n        print(f\"Always-Yes test accuracy: {test_counts[0] / test_rows:.2%}\")\n\n        weight = F.when(F.col(\"label\") == 1.0, NO_CLASS_WEIGHT).otherwise(1.0)\n        weighted_train = train_set.withColumn(\"class_weight\", weight)\n        forest, grid, tvs, cv = make_tuners()\n        experiments = [\n            (\"TrainValidationSplit\", tvs, \"validationMetrics\", \"rf_tvs\"),\n            (\"3-fold CV\", cv, \"avgMetrics\", \"rf_cv\"),\n        ]\n        rows = []\n        for name, tuner, scores_attribute, folder in experiments:\n            print(f\"Fitting {name}\", flush=True)\n            started = perf_counter()\n            fitted = tuner.fit(weighted_train)\n            fit_seconds = perf_counter() - started\n            scores = getattr(fitted, scores_attribute)\n            depth, trees, score = report_validation(name, scores, grid, forest)\n            metrics = evaluate(fitted.bestModel, test_set, cache_data)\n            metrics.update(model=name, depth=depth, trees=trees,\n                           validation_auc_pr=score, fit_seconds=fit_seconds)\n            if run_dir is not None:\n                path = f\"{run_dir}/{folder}\"\n                fitted.bestModel.save(path)\n                print(f\"Saved pipeline: {path}\")\n            rows.append(metrics)\n        return rows\n    finally:\n        if cache_data:\n            train_set.unpersist()\n            test_set.unpersist()\n\n\ndef results_table(spark, results):\n    columns = (\n        \"model\", \"depth\", \"trees\", \"validation_auc_pr\", \"accuracy\", \"precision\",\n        \"recall\", \"f1\", \"auc_pr\", \"auc_roc\", \"rmse\", \"r2\", \"fit_seconds\",\n        \"tn\", \"fp\", \"fn\", \"tp\",\n    )\n    # Keep the two-row summary in Spark SQL so it needs no Python workers.\n    tvs, cv = [\n        spark.range(1).select(*(F.lit(row[name]).alias(name) for name in columns))\n        for row in results\n    ]\n    return tvs.unionByName(cv)\n\n\ndef precision_recall_chart(results):\n    colors = [\"#235987\", \"#8B481E\"]\n    html = [\n        '<div style=\"font:15px Arial,sans-serif;max-width:740px;color:#182c40\">',\n        '<h3 style=\"margin-bottom:4px\">Detection of complaints without a timely response</h3>',\n        '<p>Held-out test set. Bars use a 0% to 100% scale.</p>',\n    ]\n    for key, title in [(\"recall\", \"Recall for No\"), (\"precision\", \"Precision for No\")]:\n        html.append(f'<h4 style=\"margin:16px 0 7px\">{title}</h4>')\n        for row, color in zip(results, colors):\n            percent = 100 * row[key]\n            html.append(\n                '<div style=\"display:flex;gap:12px;align-items:center;margin:7px 0\">'\n                f'<span style=\"width:155px\">{row[\"model\"]}</span>'\n                '<div style=\"width:350px;background:#edf1f5;height:13px\">'\n                f'<div style=\"width:{percent:.4f}%;background:{color};height:13px\"></div>'\n                f'</div><strong>{percent:.2f}%</strong></div>'\n            )\n    return \"\".join(html) + \"</div>\"\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    },
+    {
+      "id": "paragraph_f6895f50084d4dff972c972ea45e80dd",
+      "title": "Fit and compare both random forests",
+      "text": "%spark.pyspark\nresults = train_random_forests(complaints, SAMPLE_FRACTION, CACHE_DATA, run_dir)\nresults_df = results_table(spark, results)\nresults_df.show(truncate=False, vertical=True)\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    },
+    {
+      "id": "paragraph_f83bf4d0251c47c49e5a108b44cec4e2",
+      "title": "Step 3 · Visualize and interpret the test results",
+      "text": "%md\n## Step 3 · Visualize and interpret the test results\n\nRun the chart paragraph after fitting. Each bar uses a 0–100% scale. Compare how many late responses were detected and what share of alerts were correct. The historical numbers below are from the original Databricks Full run.\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    },
+    {
+      "id": "paragraph_21b10074f5d64aa0ac503760ae9931f7",
+      "title": "Visualize precision and recall",
+      "text": "%spark.pyspark\nprint(\"%html \" + precision_recall_chart(results))\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    },
+    {
+      "id": "paragraph_f30ac38eb5664551a9e6cca2eae85624",
+      "title": "Recorded Databricks full run",
+      "text": "%md\n## Recorded Databricks full run\n\nThese results come from cell 15 of `complaints_rf_databricks(1).ipynb`. The full run on Databricks Serverless reported Spark 4.2.0, Python 3.12.3, and environment label `client.6.6`. The notebook did not expose the driver or worker hardware. The CSV snapshot measured 5,970,157,788 bytes. The labeled data split included **15,733,811 training rows** and **3,931,667 test rows**. The test set contained **23,281 late responses (0.59%)**. Predicting `Yes` for every row gave **99.41% accuracy** and detected zero late responses.\n\n### Validation AUC-PR used for model selection\n\n| Max depth | Trees | TrainValidationSplit | 3-fold CV mean |\n| --- | --- | --- | --- |\n| 4 | 25 | 0.0439 | 0.0407 |\n| 4 | 50 | 0.0439 | 0.0412 |\n| 8 | 25 | 0.0486 | 0.0552 |\n| 8 | 50 | 0.0567 | 0.0506 |\n\nTrainValidationSplit chose **depth 8, 50 trees**. Cross-validation chose **depth 8, 25 trees**.\n\n### Held-out test metrics\n\n| Test metric | TrainValidationSplit | 3-fold CV |\n| --- | --- | --- |\n| Accuracy | 88.72% | 87.02% |\n| RMSE (0/1 predictions) | 0.3358 | 0.3603 |\n| R² (0/1 predictions) | -18.1620 | -21.0558 |\n| Recall for No | 69.04% | 73.51% |\n| Precision for No | 3.55% | 3.28% |\n| F1 for No | 0.0676 | 0.0628 |\n| AUC-ROC | 0.8648 | 0.8616 |\n| AUC-PR | 0.0519 | 0.0512 |\n| Tuning and refit (s) | 3412.87 | 7661.85 |\n\n### Confusion counts on the held-out test set\n\n| Model | True negatives | False positives | False negatives | True positives |\n| --- | --- | --- | --- | --- |\n| TrainValidationSplit | 3,472,125 | 436,261 | 7,208 | 16,073 |\n| 3-fold CV | 3,404,113 | 504,273 | 6,167 | 17,114 |\n\nCross-validation caught **1,041 more** late responses and raised **68,012 more** false alarms. TrainValidationSplit had higher precision and test AUC-PR at the recorded settings. AUC-PR summarizes precision and recall across thresholds. The test prevalence of **0.0059** is the approximate AUC-PR baseline for a random ranking. Accuracy is dominated by the timely-response majority. AUC-ROC measures ranking across both classes. RMSE and R² in this output were calculated on the hard 0/1 predictions.\n\nTuning and refitting took **3,412.87 seconds** for TrainValidationSplit and **7,661.85 seconds** for cross-validation. The recorded end-to-end run took **186.90 minutes**. The two fitted pipelines were saved as `rf_tvs_full` and `rf_cv_full` under `/Volumes/workspace/default/cis5560/complaints_project/`. A new public download or a 2% test run will have different row counts and metrics.\n",
+      "status": "READY",
+      "config": {
+        "enabled": true
+      },
+      "settings": {
+        "params": {},
+        "forms": {}
+      }
+    }
+  ],
+  "angularObjects": {},
+  "config": {},
+  "info": {}
+}
